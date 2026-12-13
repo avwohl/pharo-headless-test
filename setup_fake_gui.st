@@ -13,7 +13,7 @@
    pharo --headless Pharo.image eval --save \
      '''setup_fake_gui.st'' asFileReference fileIn'
 
- Works on: Pharo 13, Pharo 14, any Spur VM (Cog JIT, interpreter, Mac Catalyst)
+ Works on: Pharo 13, Pharo 14, Pharo 15, any Spur VM (Cog JIT, interpreter, Mac Catalyst)
  Dependencies: none (pure Smalltalk)"!
 
 "=== Step 1: Ensure Display and World exist ==="
@@ -24,10 +24,13 @@
   form := Form extent: 1024@768 depth: 32.
   Smalltalk globals at: #Display put: form].
 
-"Ensure a WorldMorph exists"
-WorldMorph allInstances ifEmpty: [
+"Pharo 15 installs a DesktopWorldMorph. WorldMorph allInstances misses
+ subclasses, so that check replaced the desktop and lost its hand and
+ event handlers. Keep the installed world."
+World ifNil: [
   | world |
   world := WorldMorph new.
+  world addHand: HandMorph new.
   world extent: 1024@768.
   world color: Color white.
   ActiveWorld := world.
@@ -104,7 +107,13 @@ Morph compile: 'passivate
  on stock Cog and 10 of 10 on our VM are clean.  With the first form of the
  gate (a test of suspendingList and no wait), 90 of 90 class runs on stock Cog
  were clean and a full sweep had no batch that stopped."
-MorphicRenderLoop compile: 'doOneCycle
+"Keep the image's cycle implementation. Pharo 15 cycles the render loop's
+ own world and the extra worlds and no longer has WorldMorph class>>doOneCycle."
+| cycle body |
+cycle := MorphicRenderLoop >> #doOneCycle.
+body := cycle sourceCode allButFirst: cycle selector size.
+(body includesSubstring: '#FakeGUITestProcess') ifFalse: [
+MorphicRenderLoop compile: ('doOneCycle
   "Harness (setup_fake_gui.st, Step 3b): no World cycle of another process in the middle of the work of the test process."
   | testProcess |
   testProcess := Smalltalk globals at: #FakeGUITestProcess ifAbsent: [ nil ].
@@ -113,8 +122,8 @@ MorphicRenderLoop compile: 'doOneCycle
     and: [ testProcess isReady ] ]) ifTrue: [
       "The test process can run: no cycle now.  The short wait gives the processor to a test process of a lower priority too (doOneCycleWhile: has only a yield, and the pause between cycles is inside the cycle)."
       ^ (Delay forMilliseconds: 1) wait ].
-  WorldMorph doOneCycle'
-  classified: (MorphicRenderLoop >> #doOneCycle) protocolName!
+  ', body)
+  classified: cycle protocolName ]!
 
 "=== Step 4: FakeGUI helper class ==="
 
@@ -137,9 +146,7 @@ FakeGUI class compile: 'testProcess: aProcessOrNil
 FakeGUI class compile: 'ensureWorldStepping
   "Force world cycles to process pending deferred blocks."
   | world |
-  world := WorldMorph allInstances
-    ifEmpty: [nil]
-    ifNotEmpty: [:all | all first].
+  world := World.
   world ifNotNil: [
     3 timesRepeat: [
       [world doOneCycleNow] on: Error do: [:e |]]]' classified: 'world'!
